@@ -1,9 +1,0 @@
-# Versions recorded by the policies' own load checks (Python 3.10).
-# At run time the released policies need NumPy, OpenCV and SciPy (one adapted program also uses scikit-image).
-numpy==1.23.5
-scipy==1.15.3
-opencv-python==4.11.0.86
-Pillow
-scikit-image  # used only by the adapted letter-drawing program
-# Reading demonstrations with pixel_policy.demonstrations (Zarr recordings)
-zarr<3

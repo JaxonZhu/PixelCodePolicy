@@ -11,8 +11,8 @@ Run one decision on your own recorded observation:
 
     python scripts/run_policy.py real_world/small_pin_insertion/policy --observation obs.npz
 
-``obs.npz`` holds ``state`` (16 values, RAW16 measured robot state with grippers
-in [0, 1]) and one uint8 HxWx3 RGB image per camera the policy declares, named
+``obs.npz`` holds ``state`` (16 values for RAW16 or 13 for h1_2_right)
+and one uint8 HxWx3 RGB image per camera the policy declares, named
 ``head``, ``wrist_1``, ``wrist_2`` (ALOHA) or ``head``, ``left_wrist``,
 ``right_wrist`` (YAM). The policy's manifest lists the cameras it uses.
 """
@@ -30,29 +30,31 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pcp_runtime as rt  # noqa: E402
 
 
-def recorded_state_guess(bundle_dir):
-    """A plausible measured state for synthetic checks: the first finite RAW16 row
-    stored in the policy's own parameter files, else a neutral pose."""
+def recorded_state_guess(bundle_dir, layout=rt.RAW16):
+    """Use a plausible row from the policy's parameter files or a synthetic pose."""
     for path in sorted(Path(bundle_dir).rglob("*.npz")):
         try:
             with np.load(path, allow_pickle=False) as data:
                 for key in data.files:
                     array = data[key]
-                    if array.dtype.kind != "f" or array.ndim < 2 or array.shape[-1] != 16:
+                    if array.dtype.kind != "f" or array.ndim < 2 or array.shape[-1] != layout.width:
                         continue
-                    rows = array.reshape(-1, 16)
+                    rows = array.reshape(-1, layout.width)
                     for row in rows[:64]:
                         if not np.isfinite(row).all():
                             continue
-                        quats_ok = all(np.linalg.norm(row[p]) > 0.5 for p in rt.QUATERNIONS)
-                        grippers_ok = all(0.0 <= row[g] <= 1.0 for g in rt.GRIPPERS)
-                        if quats_ok and grippers_ok:
+                        quats_ok = all(np.linalg.norm(row[p]) > 0.5 for p in layout.quaternions)
+                        hand_ok = all(0.0 <= row[g] <= 1.0 for g in layout.hand_indices)
+                        if quats_ok and hand_ok:
                             return row.astype(np.float32), f"{path.name}:{key}"
         except Exception:
             continue
-    neutral = np.array([0.0, 0.25, 0.25, 1, 0, 0, 0, 0.0,
-                        0.0, -0.25, 0.25, 1, 0, 0, 0, 0.0], dtype=np.float32)
-    return neutral, "neutral pose"
+    if layout == rt.RAW16:
+        neutral = [0.0, 0.25, 0.25, 1, 0, 0, 0, 0.0,
+                   0.0, -0.25, 0.25, 1, 0, 0, 0, 0.0]
+    else:
+        neutral = [0.0, -0.25, 0.25, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1]
+    return np.asarray(neutral, dtype=np.float32), "neutral pose"
 
 
 def main():
@@ -69,6 +71,7 @@ def main():
     try:
         started = time.perf_counter()
         policy, manifest = rt.load_bundle(args.bundle)
+        layout = rt.get_action_layout(manifest)
         summary.update(loaded=True, load_seconds=round(time.perf_counter() - started, 3),
                        task=manifest.get("task"), version=manifest.get("version"),
                        cameras=manifest.get("observation_cameras") or ["head"])
@@ -79,7 +82,7 @@ def main():
             images = {name: data[name] for name in cameras}
             summary["inputs"] = str(args.observation)
         else:
-            state, source = recorded_state_guess(args.bundle)
+            state, source = recorded_state_guess(args.bundle, layout)
             gray = np.full((rt.IMAGE_SIZE[1], rt.IMAGE_SIZE[0], 3), 128, dtype=np.uint8)
             images = {name: gray for name in cameras}
             summary["inputs"] = f"synthetic gray images; state from {source}"
@@ -91,14 +94,14 @@ def main():
                                               first=decision == 0, action_index=issued,
                                               timestamp=float(decision))
             started = time.perf_counter()
-            chunk = rt.check_actions(policy.predict(observation, horizon=16))
+            chunk = rt.check_actions(policy.predict(observation, horizon=16), manifest=manifest)
             latencies.append(time.perf_counter() - started)
             summary["decisions"] = decision + 1
             debug = rt.debug_state(policy)
             if decision == 0 and not args.json:
                 np.set_printoptions(precision=3, suppress=True, linewidth=140)
                 print(f"Loaded {manifest.get('task')} ({manifest.get('version')}), cameras {cameras}")
-                print("First action chunk (16 x RAW16):")
+                print(f"First action chunk (16 x {layout.name}):")
                 print(chunk)
             if isinstance(debug, dict) and debug.get("terminal"):
                 summary["terminal_at_decision"] = decision

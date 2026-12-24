@@ -80,6 +80,16 @@ https://github.com/user-attachments/assets/09ac9fc2-1d8f-492d-9a87-0f3cc5d27369
 - **[2026-12]** Released the prompt, the real-world policies and the RoboTwin 2.0 policies for all 50 tasks.
 - **[2026-11]** Paper on [arXiv](https://arxiv.org/abs/2611.40331).
 
+## Set up the project
+
+With uv installed, run `uv sync --locked` from the repository root. uv uses the
+Python version in `.python-version` and creates `.venv` with the dependencies in
+`uv.lock`. Run the repository tools with `uv run`. You can also activate `.venv`
+to use the `python` commands in individual task READMEs.
+
+The simulator reproduction recipes use the separate environments described in
+[`claude_exploration_setup/`](claude_exploration_setup).
+
 ## Use it on your own demonstrations
 
 <p align="center">
@@ -105,7 +115,7 @@ my_task.zarr/
     └── episode_ends    int64    [N]               end row of each episode
 ```
 
-`state` and `action` are RAW16 rows for the two arms:
+The default `state` and `action` layout is RAW16 for two arms.
 
 ```text
 [left x, y, z,  left qw, qx, qy, qz,  left gripper,
@@ -137,6 +147,48 @@ for episode in iter_episodes("my_task.zarr"):
     print(episode.id, len(episode.rgb), episode.actions.shape, list(episode.rgb_views))
 ```
 
+To convert RoboManipBaselines episodes into this format, run:
+
+```bash
+uv run scripts/convert_rmb_to_zarr.py /data/rmb_episodes /data/my_task.zarr
+```
+
+#### Unitree H1-2 right arm and hand
+
+For H1-2 LeRobot v3.0 recordings with a head camera and a right wrist camera, run
+
+```bash
+uv run --frozen --with pyarrow==18.1.0 scripts/convert_h1_2_to_zarr.py \
+    /data/h1_2_vla_task12 /data/h1_2_vla_task12_right_urdf.zarr --target next-state
+```
+
+Both conversion and verification read `h1_2.urdf` from the dataset root when
+present. Use `--urdf FILE` to select another H1-2 description. The converter
+records the local URDF checksum and the feature-to-joint mapping in the Zarr
+attributes. Without a local URDF, both scripts use Unitree's model at
+`743b282f`. Verify the stored poses against Pinocchio with
+
+```bash
+uv run --python 3.11 scripts/verify_h1_2_fk.py \
+    /data/h1_2_vla_task12 /data/h1_2_vla_task12_right_urdf.zarr
+```
+
+The project URDF uses `right_elbow_pitch_joint` and `right_elbow_roll_joint`
+for `RightElbow.q` and `RightWristRoll.q`, respectively. Its wrist pitch
+offset is 85 mm. The built-in model uses 87 mm.
+
+The `h1_2_right` layout stores `state` and `action` as float32 arrays of shape
+`[T, 13]`. The first seven values are the right wrist yaw frame relative to the
+pelvis (xyz in metres, unit wxyz quaternion). The remaining six are the original
+Inspire positions in order of pinky, ring, middle, index, thumb bend and thumb
+rotation. Camera keys are `head` and `wrist_2`.
+
+Use `--target next-state` for recordings that duplicate measured states as actions.
+It pairs each image with the next measured target and drops each episode's last
+image. Use `--target recorded` to keep the recorded action at each step.
+Set `"action_layout": "h1_2_right"` and `"robot_state_mode": "current"` in
+the policy manifest. A 16-step prediction has shape `[16, 13]`.
+
 ### 2. Use our prompt as it is
 
 Use [`prompt/pixel_code_policy_prompt.md`](prompt/pixel_code_policy_prompt.md) for every task, without changing it
@@ -146,7 +198,7 @@ policy. This script fills them in and appends the [technical interface](prompt/t
 ```bash
 mkdir -p runs/my_task
 for i in 1 2 3; do
-  python scripts/make_task_prompt.py \
+  uv run scripts/make_task_prompt.py \
       --demonstrations /data/my_task.zarr \
       --output runs/my_task/candidate_$i > runs/my_task/prompt_$i.md
 done
@@ -166,7 +218,7 @@ Across our 13 ALOHA tasks, writing the selected program took 3.8 hours and 112 m
 ### 4. Pick the best of the three with validation rollouts
 
 ```bash
-python scripts/run_policy.py runs/my_task/candidate_1   # does the candidate load and answer?
+uv run scripts/run_policy.py runs/my_task/candidate_1   # does the candidate load and answer?
 ```
 
 Roll out each candidate a few times on the robot or in simulation (on RoboTwin we used five validation seeds that do
@@ -287,13 +339,11 @@ them, see [`claude_exploration_setup/`](claude_exploration_setup), the simulatio
 ## Run a released policy
 
 ```bash
-pip install -r requirements.txt
-
 # Load one policy and run a few decisions on synthetic inputs
-python scripts/run_policy.py real_world/small_pin_insertion/policy
+uv run scripts/run_policy.py real_world/small_pin_insertion/policy
 
 # Check every policy in this repository
-python scripts/check_policies.py
+uv run scripts/check_policies.py
 ```
 
 A control loop on your robot looks like this (`robot.observe` and `robot.send` stand for your own robot interface):
@@ -310,7 +360,7 @@ while True:
     head, views, state = robot.observe()    # uint8 RGB images, measured RAW16 state
     observation = rt.make_observation(manifest, head, state, views=views,
                                       first=first, action_index=issued)
-    chunk = rt.check_actions(policy.predict(observation, horizon=16))
+    chunk = rt.check_actions(policy.predict(observation, horizon=16), manifest=manifest)
     first = False
     if rt.debug_state(policy).get("terminal"):
         break                               # a terminal decision issues no action
@@ -330,6 +380,9 @@ prompt/
   technical_interface.md        the data and policy interface given with the prompt
 pixel_policy/                   demonstration reader and observation type used by the agent
 scripts/
+  convert_h1_2_to_zarr.py       convert H1-2 LeRobot right arm and hand demonstrations
+  verify_h1_2_fk.py              check H1-2 positions and orientations against Pinocchio
+  convert_rmb_to_zarr.py         convert RoboManipBaselines demonstrations to Zarr
   make_task_prompt.py           fill in the prompt for one run
   pcp_runtime.py                load a policy, build observations, check actions
   run_policy.py                 run one policy on recorded or synthetic inputs

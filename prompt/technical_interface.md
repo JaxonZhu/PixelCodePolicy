@@ -12,8 +12,10 @@ measured end-effector pose and gripper state at t+1. Drop the
 last image, which has no successor target. These targets are
 successor measured states, not logged collection-time commands.
 The initial robot state must align with the first image.
-The generic reader also supports aligned Zarr observations and
-stored targets. Interpret target provenance from the dataset.
+For aligned Zarr observations, use the supplied targets directly.
+Check episode.action_provenance. When it is observation.state[t+1],
+the converter has already paired each frame with the next measured
+state within its episode. Do not shift the targets again.
 
 ## Runtime interface
 A policy directory contains policy.py, a manifest and the
@@ -45,15 +47,26 @@ supply task progress or object state. Reset clears episode-
 specific state.
 
 ## Action targets
-Return exactly horizon finite floating-point rows, each with
-16 values in the following order:
-[left x,y,z, left qw,qx,qy,qz, left gripper,
- right x,y,z, right qw,qx,qy,qz, right gripper]
+Return exactly horizon finite floating-point rows. The standard
+horizon is 16. State and action share the layout given by
+`episode.action_layout`. Set `action_layout` in the policy manifest
+to the same value and pass `manifest=manifest` to `check_actions`.
+
+- `h1_2_right` has 13 values per row. Use only the right wrist and
+  right hand. The order is [x, y, z, qw, qx, qy, qz, pinky, ring,
+  middle, index, thumb_bend, thumb_rotate]. The wrist yaw frame is
+  relative to the pelvis. Preserve the six Inspire hand positions
+  in [0,1] individually, including both thumb channels. For finger
+  flexion, 1 means extended. The available camera keys are `head`
+  and `wrist_2`. Use `"robot_state_mode": "current"` in the manifest.
+- `RAW16` has 16 values per row and is the default for legacy files.
+  The order is [left x,y,z, left qw,qx,qy,qz, left gripper,
+  right x,y,z, right qw,qx,qy,qz, right gripper]. Gripper values
+  lie in [0,1].
 
 Positions are absolute end-effector coordinates in meters.
-Orientations are unit quaternions in wxyz order. The gripper
-value lies in [0,1]. The quaternions q and -q represent the
-same orientation. The standard horizon is 16.
+Orientations are unit quaternions in wxyz order. The quaternions
+q and -q represent the same orientation.
 
 The adapter may execute only a prefix of a predicted chunk.
 on_action_issued is called only for a target actually issued.

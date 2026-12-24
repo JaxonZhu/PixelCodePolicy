@@ -29,11 +29,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     # The generic interface package given to the coding agent.
     sys.path.insert(0, str(REPO_ROOT))
+from pixel_policy.action_layout import RAW16, get_action_layout  # noqa: E402
 from pixel_policy.observation import Observation  # noqa: E402
 
 IMAGE_SIZE = (320, 240)  # (width, height) of every RGB view at the policy interface
-GRIPPERS = (7, 15)  # gripper entries of a RAW16 row
-QUATERNIONS = (slice(3, 7), slice(11, 15))  # left and right wxyz quaternions
+GRIPPERS = RAW16.hand_indices
+QUATERNIONS = RAW16.quaternions
 
 
 def sha256(path):
@@ -115,22 +116,20 @@ def prepare_image(image):
     return np.ascontiguousarray(image)
 
 
-def prepare_state(state):
-    """Measured RAW16 state: [left xyz, left wxyz, left gripper, right xyz, right wxyz, right gripper].
-
-    Positions are in metres. Quaternions are normalized here. Grippers must already
-    be mapped to [0, 1] (0 open, 1 closed for the released robots' conventions).
-    """
+def prepare_state(state, *, manifest=None):
+    """Normalize measured quaternions and preserve the declared hand channels."""
+    layout = get_action_layout(manifest) if manifest is not None else RAW16
     state = np.asarray(state, dtype=np.float32).copy()
-    if state.shape != (16,) or not np.isfinite(state).all():
-        raise ValueError("Expected one finite RAW16 state with 16 values")
-    for part in QUATERNIONS:
+    if state.shape != (layout.width,) or not np.isfinite(state).all():
+        raise ValueError(f"Expected one finite {layout.name} state with {layout.width} values")
+    for part in layout.quaternions:
         norm = np.linalg.norm(state[part])
         if norm <= np.finfo(np.float32).eps:
             raise ValueError("Robot state has a zero quaternion")
         state[part] /= norm
-    if np.any(state[list(GRIPPERS)] < 0) or np.any(state[list(GRIPPERS)] > 1):
-        raise ValueError("Gripper readings must be mapped to [0, 1]")
+    hand = state[list(layout.hand_indices)]
+    if np.any((hand < 0) | (hand > 1)):
+        raise ValueError("Hand or gripper readings must lie in [0, 1]")
     return np.ascontiguousarray(state)
 
 
@@ -143,7 +142,7 @@ def make_observation(manifest, head_rgb, robot_state, views=None, first=False,
     of an episode, which also receives ``initial_state`` when the manifest asks for it.
     ``action_index`` is the number of actions issued so far in the episode.
     """
-    state = prepare_state(robot_state)
+    state = prepare_state(robot_state, manifest=manifest)
     declared = manifest.get("observation_cameras")
     rgb_views = None
     if declared is not None:
@@ -165,14 +164,16 @@ def make_observation(manifest, head_rgb, robot_state, views=None, first=False,
     )
 
 
-def check_actions(actions, horizon=16):
-    """Validate one action chunk: finite RAW16 rows, unit quaternions, grippers in [0, 1]."""
+def check_actions(actions, horizon=16, *, manifest=None):
+    """Validate a chunk using the policy's action layout and independent time horizon."""
+    layout = get_action_layout(manifest) if manifest is not None else RAW16
     actions = np.asarray(actions, dtype=np.float64)
-    if actions.shape != (horizon, 16) or not np.isfinite(actions).all():
-        raise ValueError(f"Expected finite actions of shape ({horizon}, 16), got {actions.shape}")
-    if np.any(actions[:, list(GRIPPERS)] < 0) or np.any(actions[:, list(GRIPPERS)] > 1):
-        raise ValueError("Gripper commands must lie in [0, 1]")
-    for part in QUATERNIONS:
+    if actions.shape != (horizon, layout.width) or not np.isfinite(actions).all():
+        raise ValueError(f"Expected finite actions of shape ({horizon}, {layout.width}), got {actions.shape}")
+    hand = actions[:, layout.hand_indices]
+    if np.any((hand < 0) | (hand > 1)):
+        raise ValueError("Hand or gripper commands must lie in [0, 1]")
+    for part in layout.quaternions:
         if not np.allclose(np.linalg.norm(actions[:, part], axis=1), 1.0, atol=1e-3):
             raise ValueError("Actions contain a non-unit quaternion")
     return actions

@@ -16,13 +16,13 @@ Prioritize **robust feature discovery, accurate complete motions, and stable exe
 
 Read the complete specified dataset using `pixel_policy.demonstrations.iter_episodes(demonstrations_path)`. Verify and record its episode count and identifiers. Do not silently substitute or subsample demonstrations.
 
-At every policy decision, predict the next 16 RAW16 robot actions:
+At every policy decision, predict the next 16 robot actions using the demonstration's action layout.
 
-`policy(current_rgb, measured_robot_state) -> actions [16, 16]`
+`policy(current_rgb, measured_robot_state) -> actions [16, D]`
 
-The policy maintains its history internally from earlier observations and issued commands; it is not supplied by the environment.
+Read `D = episode.actions.shape[1]` and `episode.action_layout` from the demonstrations. Preserve every recorded hand channel in its original order. Use only the arms in this layout.
 
-Each action contains xyz position, unit wxyz quaternion, and gripper command for both robot arms. Preserve the existing execution and observation cadence.
+The policy maintains its history internally from earlier observations and issued commands. Preserve the existing execution and observation cadence.
 
 **Information boundary:** While writing and fitting the policy, use only the specified demonstrations and generic interface/adapter code. Do not inspect existing task policies, simulator task/expert implementations, privileged task metadata, task descriptions, or previous rollout results. Rollout evaluation requires separate authorization and a frozen candidate.
 
@@ -31,10 +31,10 @@ Each action contains xyz position, unit wxyz quaternion, and gripper command for
 Analyze the demonstrations to infer:
 
 - **Task goals:** Relevant entities, identities, positions, orientations, spatial relationships, and desired outcomes.
-- **Execution constraints:** Grasp consistency, contact geometry, motion ordering, bimanual coordination, and relationships to preserve.
+- **Execution constraints:** Grasp consistency, contact geometry, motion ordering, hand coordination, and relationships to preserve.
 - **Avoidance constraints:** Undesirable contacts or object movements.
 - **Subskills:** Preconditions, subgoals, expected effects, completion evidence, and dependencies.
-- **Precision-critical intervals:** Motions where small position, orientation, contact, or gripper-timing errors may affect success.
+- **Precision-critical intervals:** Motions where small position, orientation, contact, or grasp-timing errors may affect success.
 
 Express important goals and constraints as measurable geometric or state-based relationships when supported by the data. Distinguish necessary requirements from incidental patterns and uncertain hypotheses.
 
@@ -42,7 +42,7 @@ Express important goals and constraints as measurable geometric or state-based r
 
 Segment and align corresponding skills across demonstrations using RGB, robot states, actions, and interaction events. Preserve variable durations and distinct motion modes. Do not assume fixed objects, skill counts, arm roles, or task-specific primitives.
 
-Before fitting, audit observation/action alignment, coordinate frames, units, quaternion ordering, gripper semantics, and recorded-command versus measured-pose meanings.
+Before fitting, audit observation/action alignment, coordinate frames, units, quaternion ordering, hand or gripper semantics, and the source of action targets.
 
 ## 2. Discover, Compare & Validate Robust Visual Features
 
@@ -114,10 +114,10 @@ Generate accurate complete trajectories while preserving:
 
 - Position and orientation throughout motion, especially precision-critical intervals.
 - Object-relative geometry, grasp offsets, contact relationships, and motion direction.
-- Arm roles, bimanual coordination, motion phases, and gripper timing.
+- Arm and hand coordination, motion phases, and grasp timing.
 - Execution/avoidance constraints and cross-skill physical consistency.
 
-When an object remains grasped across skills, maintain its object-to-gripper relationship. Switching references or controllers must preserve compatible interaction geometry.
+When an object remains grasped across skills, maintain its pose relative to the end effector. Switching references or controllers must preserve compatible interaction geometry.
 
 **Validate complete trajectories on held-out demonstrations, not just endpoints.** Check intermediate position/orientation errors, interaction geometry, numerical conditioning, extrapolation, and demonstrated motion support.
 
@@ -160,7 +160,7 @@ At each policy decision:
 
 Distinguish **trajectory progress, measured robot attainment, and actual task effects**.
 
-Skill completion should reflect meaningful task outcomes, not merely elapsed time, gripper commands, or final wrist positions. A correct endpoint must not conceal a missed critical interaction.
+Verify skill completion through task outcomes. Elapsed time, hand commands and final wrist positions alone can conceal missed interactions.
 
 Use task-relevant geometric relationships, reliable visual evidence, measured robot state, and causal history to assess outcomes.
 
@@ -196,7 +196,7 @@ class Policy:
 
 Use authorized current RGB observations and measured robot state at each policy decision. Document any interface mismatch and make only necessary authorized generic changes.
 
-Return finite `[horizon,16]` RAW16 actions with valid xyz positions, unit wxyz quaternions, and gripper values in `[0,1]`.
+Return finite `[horizon, D]` actions with valid xyz positions, unit wxyz quaternions, and hand or gripper values in `[0,1]`. Copy `episode.action_layout` into `manifest.json` as `action_layout`.
 
 Record only actually issued commands, not unexecuted predictions. Preserve the existing adapter, low-level controller, and execution cadence. Reset episode-specific memory, features, skill progress, and cached plans.
 
@@ -210,11 +210,11 @@ Document inferred goals and constraints, discovered features, cross-demonstratio
 
 1. **Feature robustness:** Validate detection, identity matching, geometric accuracy, temporal stability, and confidence across held-out demonstrations.
 2. **Feature updates:** Test reliable updates, ambiguous detections, occlusion handling, historical estimate preservation, and correction/invalidation from contradictory evidence.
-3. **Motion accuracy:** Evaluate complete trajectories, precision-critical intervals, orientations, interaction geometry, gripper timing, and cross-skill consistency.
+3. **Motion accuracy:** Evaluate complete trajectories, precision-critical intervals, orientations, interaction geometry, grasp timing, and cross-skill consistency.
 4. **Controller stability:** Check numerical conditioning, extrapolation, demonstrated motion support, and sensitivity to relevant versus irrelevant feature changes.
 5. **Execution continuity:** Test partial execution and remaining-motion generation from recorded intermediate measured states, without assuming perfect tracking.
 6. **TAMP:** Verify task-effect checks, appropriate skill transitions, supported retries, and avoidance of unnecessary restarts or stopping.
-7. **Interface:** Validate RAW16 outputs, reset, issued-command history, partial chunks, and terminal behavior.
+7. **Interface:** Validate outputs against the declared action layout, reset, issued-command history, partial chunks, and terminal behavior.
 
 Exclude held-out demonstrations from fitting and model selection, then refit final parameters on all supplied data. Distinguish ideal tracking from measured execution; unlabelled perturbations establish numerical stability, not successful physical recovery.
 

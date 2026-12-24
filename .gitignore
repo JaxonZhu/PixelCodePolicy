@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# local-datasets
+MujocoUR5eInsert.zarr

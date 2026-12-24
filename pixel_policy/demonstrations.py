@@ -12,6 +12,8 @@ import json
 import numpy as np
 import zarr
 
+from .action_layout import RAW16, get_action_layout
+
 
 class RGBFrames:
     """Read-only, lazy [T,H,W,3] view of one aligned camera episode."""
@@ -88,6 +90,7 @@ class Episode:
     rgb_views: Optional[dict] = None
     episode_id: Optional[str] = None
     action_provenance: str = "stored_target"
+    action_layout: str = RAW16.name
 
     @property
     def id(self):
@@ -119,8 +122,10 @@ def iter_episodes(demonstrations):
         raise ValueError("Episode identifier count does not match episode boundaries")
     actions = np.asarray(group["data/action"], dtype=np.float32)
     states = np.asarray(group["data/state"], dtype=np.float32)
-    if actions.shape != (int(ends[-1]), 16) or states.shape != actions.shape:
-        raise ValueError("Expected aligned RAW16 state/action arrays")
+    layout = get_action_layout(group.attrs)
+    provenance = group.attrs.get("action_provenance", "stored_target")
+    if actions.shape != (int(ends[-1]), layout.width) or states.shape != actions.shape:
+        raise ValueError(f"Expected aligned {layout.name} state/action arrays of width {layout.width}")
     aliases = {"head": "head_camera", "wrist_1": "wrist_1_camera", "wrist_2": "wrist_2_camera"}
     cameras = {alias: group[f"data/{name}"] for alias, name in aliases.items() if f"data/{name}" in group}
     for alias, camera in cameras.items():
@@ -134,7 +139,7 @@ def iter_episodes(demonstrations):
         yield Episode(index=index, episode_id=ids[index] if ids else str(index),
                       rgb=views["head"], actions=actions[start:stop],
                       states=states[start:stop], rgb_views=views,
-                      action_provenance="stored_target")
+                      action_provenance=provenance, action_layout=layout.name)
         start = stop
 
 
